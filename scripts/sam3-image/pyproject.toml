@@ -12,3 +12,8 @@ dependencies = [
     "opencv-python>=4.11.0.86",
     "torchvision>=0.24.1",
 ]
+
+[project.optional-dependencies]
+quant = [
+    "nvidia-modelopt[onnx]",
+]

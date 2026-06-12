@@ -200,6 +200,51 @@ trtexec --fp16 --onnx=onnx-models/decoder.onnx \
 
 </details>
 
+## INT8 Quantization (TensorRT)
+
+The `vision-encoder-int8.onnx` published in the [release](https://github.com/jamjamjon/assets/releases/tag/sam3) is a QDQ ONNX produced by static post-training quantization with [NVIDIA TensorRT Model Optimizer](https://github.com/NVIDIA/TensorRT-Model-Optimizer). Because the Q/DQ nodes carry the calibration scales, `trtexec` builds it directly with `--int8 --fp16` — no calibration cache needed.
+
+Only the vision encoder is worth quantizing to INT8: it dominates inference time, while the text encoder and decoder are small and stay at FP16.
+
+Reproduce it at any resolution (multiples of 14; the example below uses 504×504):
+
+```bash
+# 1. Export FP32 ONNX at your target resolution
+uv run export_v2.py --all \
+    --model-path /path/to/sam3-models \
+    --output-dir onnx-models-v2-504 \
+    --device cuda \
+    --image-height 504 --image-width 504
+
+# 2. Quantize the vision encoder with representative calibration images
+uv run --extra quant quantize_int8.py \
+    --onnx onnx-models-v2-504/vision-encoder.onnx \
+    --image-dir /path/to/calibration-images \
+    --num-images 64 \
+    --image-height 504 --image-width 504
+
+# 3. Build the TensorRT engine
+trtexec --int8 --fp16 --onnx=onnx-models-v2-504/vision-encoder-int8.onnx \
+    --minShapes=images:1x3x504x504 \
+    --optShapes=images:4x3x504x504 \
+    --maxShapes=images:8x3x504x504 \
+    --saveEngine=onnx-models-v2-504/vision-encoder.engine
+```
+
+Calibration images should resemble your deployment data; a few dozen are enough. Calibration runs the FP32 model under onnxruntime, so prefer `--calibration-eps cuda:0,cpu` on a GPU machine.
+
+### TensorRT shapes at custom resolutions
+
+The decoder's FPN inputs scale with resolution. With `patch_h = height / 14` and `patch_w = width / 14`:
+
+| Input | Shape |
+|-------|-------|
+| `fpn_feat_0` | `[batch, 256, 4*patch_h, 4*patch_w]` |
+| `fpn_feat_1` | `[batch, 256, 2*patch_h, 2*patch_w]` |
+| `fpn_feat_2` / `fpn_pos_2` | `[batch, 256, patch_h, patch_w]` |
+
+For example at 504×504 (`patch = 36`), build the decoder engine with `fpn_feat_0:…x256x144x144`, `fpn_feat_1:…x256x72x72`, `fpn_feat_2`/`fpn_pos_2:…x256x36x36` in the `--minShapes/--optShapes/--maxShapes` of the FP16 decoder command above. Remember to pass the same `--image-height/--image-width` to `inference_v2.py`.
+
 ## ONNX Model Specifications
 
 All models support dynamic batch processing.
